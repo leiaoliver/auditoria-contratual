@@ -1,0 +1,28 @@
+# dependencies
+/node_modules
+
+# build
+/dist
+/build
+*.tsbuildinfo
+
+# tests
+/coverage
+/.nyc_output
+
+# logs
+logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# env files
+.env*
+!.env.example
+
+# diagnostic reports
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# misc
+.DS_Store
+*.pem

@@ -1,0 +1,23 @@
+{
+  "name": "desafio",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "web": "pnpm --filter web",
+    "api": "pnpm --filter api",
+    "dev": "pnpm --parallel --filter web --filter api run dev",
+    "dev:web": "pnpm --filter web run dev",
+    "dev:api": "pnpm --filter api run dev",
+    "build": "pnpm -r run build",
+    "build:web": "pnpm --filter web run build",
+    "build:api": "pnpm --filter api run build",
+    "start:web": "pnpm --filter web run start",
+    "start:api": "pnpm --filter api run start:prod",
+    "lint": "pnpm -r run lint",
+    "lint:web": "pnpm --filter web run lint",
+    "lint:api": "pnpm --filter api run lint",
+    "test:api": "pnpm --filter api run test",
+    "test:api:e2e": "pnpm --filter api run test:e2e"
+  }
+}
