@@ -1,0 +1,361 @@
+// Modelo de domínio (schema `core`). As tabelas de origem ficam no schema
+// `source`, criadas por prisma/source/*.sql, e o Prisma nunca as altera:
+// por isso `source` não entra em `schemas`.
+//
+// Convenções:
+// - dinheiro em Decimal (`numeric`), nunca Float;
+// - datas de negócio em `date`, sem hora e sem fuso;
+// - cada registro ingerido guarda a chave da linha de origem, o que torna a
+//   ingestão idempotente.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["core"]
+}
+
+// ---------------------------------------------------------------------------
+// Usuários e acesso
+// ---------------------------------------------------------------------------
+
+enum Role {
+  AUDITOR // lê e decide
+  VIEWER // só lê
+
+  @@schema("core")
+}
+
+model User {
+  id             String          @id @default(uuid()) @db.Uuid
+  email          String          @unique
+  name           String
+  passwordHash   String          @map("password_hash")
+  role           Role
+  regional       String // cd_regional: todo acesso a contrato é filtrado por ela
+  createdAt      DateTime        @default(now()) @map("created_at")
+  decisions      Decision[]
+  reviewedEvents ContractEvent[] @relation("EventReviewer")
+
+  @@map("users")
+  @@schema("core")
+}
+
+// ---------------------------------------------------------------------------
+// Contrato e sua história
+// ---------------------------------------------------------------------------
+
+model Contract {
+  id              String   @id @default(uuid()) @db.Uuid
+  code            String   @unique // cd_contrato
+  category        String // cd_categoria: seleciona as regras de categoria
+  regional        String // cd_regional
+  startDate       DateTime @map("start_date") @db.Date
+  originalEndDate DateTime @map("original_end_date") @db.Date
+  initialCeiling  Decimal  @map("initial_ceiling") @db.Decimal(15, 2)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  snapshots        ContractSnapshot[]
+  events           ContractEvent[]
+  lpuPrices        LpuPrice[]
+  measurements     Measurement[]
+  invoiceMovements InvoiceMovement[]
+  documents        LegalDocument[]
+  exceptions       AuditException[]
+
+  @@index([regional])
+  @@map("contracts")
+  @@schema("core")
+}
+
+/// Cópia append-only de cada versão da linha de tb_contratos_mestre. A origem
+/// sobrescreve dt_prorrogacao_fim e os aditivos; os snapshots preservam o que
+/// foi sobrescrito, e a diferença entre dois deles vira ContractEvent.
+model ContractSnapshot {
+  id         String   @id @default(uuid()) @db.Uuid
+  contractId String   @map("contract_id") @db.Uuid
+  rowHash    String   @map("row_hash") // sha256 da linha de origem normalizada
+  payload    Json // linha de origem como foi lida
+  ingestedAt DateTime @default(now()) @map("ingested_at")
+
+  contract Contract        @relation(fields: [contractId], references: [id])
+  events   ContractEvent[]
+
+  @@index([contractId, ingestedAt])
+  @@map("contract_snapshots")
+  @@schema("core")
+}
+
+enum ContractEventType {
+  ADITIVO_LPU
+  ADITIVO_VALOR
+  PRORROGACAO
+  SUSPENSAO
+  ENCERRAMENTO
+
+  @@schema("core")
+}
+
+enum ContractEventStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+
+  @@schema("core")
+}
+
+enum ContractEventOrigin {
+  SOURCE_COLUMNS // derivado de colunas estruturadas da origem: nasce APPROVED
+  AI_EXTRACTION // extraído de texto pela IA: nasce PENDING_REVIEW
+
+  @@schema("core")
+}
+
+/// Evento jurídico na linha do tempo do contrato. O resolvedor temporal só
+/// considera eventos APPROVED.
+model ContractEvent {
+  id             String              @id @default(uuid()) @db.Uuid
+  contractId     String              @map("contract_id") @db.Uuid
+  type           ContractEventType
+  status         ContractEventStatus
+  origin         ContractEventOrigin
+  effectiveFrom  DateTime?           @map("effective_from") @db.Date
+  effectiveTo    DateTime?           @map("effective_to") @db.Date
+  amount         Decimal?            @db.Decimal(15, 2) // ADITIVO_VALOR
+  details        Json? // dados específicos do tipo (ex.: itens da LPU)
+  literalExcerpt String?             @map("literal_excerpt") // trecho que fundamenta o evento
+  snapshotId     String?             @map("snapshot_id") @db.Uuid
+  extractionId   String?             @map("extraction_id") @db.Uuid
+  reviewedById   String?             @map("reviewed_by_id") @db.Uuid
+  reviewedAt     DateTime?           @map("reviewed_at")
+  reviewNote     String?             @map("review_note")
+  createdAt      DateTime            @default(now()) @map("created_at")
+
+  contract   Contract          @relation(fields: [contractId], references: [id])
+  snapshot   ContractSnapshot? @relation(fields: [snapshotId], references: [id])
+  extraction AiExtraction?     @relation(fields: [extractionId], references: [id])
+  reviewedBy User?             @relation("EventReviewer", fields: [reviewedById], references: [id])
+  exceptions AuditException[]
+
+  @@index([contractId, status, effectiveFrom])
+  @@map("contract_events")
+  @@schema("core")
+}
+
+// ---------------------------------------------------------------------------
+// Preços, medições e faturas
+// ---------------------------------------------------------------------------
+
+/// Preço unitário da LPU. Mantém a vigência como veio da origem (fim pode ser
+/// NULL); a sobreposição é resolvida pelo resolvedor temporal.
+model LpuPrice {
+  id              String    @id @default(uuid()) @db.Uuid
+  sourceSeqId     BigInt    @unique @map("source_seq_id") // id_seq
+  contractId      String    @map("contract_id") @db.Uuid
+  itemCode        String    @map("item_code")
+  unitPrice       Decimal   @map("unit_price") @db.Decimal(18, 4)
+  validFrom       DateTime  @map("valid_from") @db.Date
+  validTo         DateTime? @map("valid_to") @db.Date
+  amendmentNumber Int?      @map("amendment_number") // nr_aditivo_origem; NULL = preço original
+
+  contract Contract @relation(fields: [contractId], references: [id])
+
+  @@index([contractId, itemCode, validFrom])
+  @@map("lpu_prices")
+  @@schema("core")
+}
+
+model Measurement {
+  id            String    @id @default(uuid()) @db.Uuid
+  bulletinId    String    @unique @map("bulletin_id") // id_boletim
+  contractId    String    @map("contract_id") @db.Uuid
+  itemCode      String    @map("item_code")
+  executionDate DateTime  @map("execution_date") @db.Date // competência
+  approvalDate  DateTime? @map("approval_date") @db.Date
+  quantity      Decimal   @db.Decimal(15, 4)
+  slaPct        Decimal?  @map("sla_pct") @db.Decimal(5, 2) // bruto, sem deflator
+
+  contract         Contract          @relation(fields: [contractId], references: [id])
+  invoiceMovements InvoiceMovement[]
+  exceptions       AuditException[]
+
+  @@index([contractId, executionDate])
+  @@map("measurements")
+  @@schema("core")
+}
+
+enum MovementType {
+  FATURA
+  ESTORNO
+
+  @@schema("core")
+}
+
+/// Lançamento de tb_faturas_sap. ESTORNO é gravado negativo, então o saldo é a
+/// soma simples de `amount`. A origem não tem chave por linha: a chave de
+/// idempotência é o hash da linha + ordinal entre linhas idênticas.
+model InvoiceMovement {
+  id             String       @id @default(uuid()) @db.Uuid
+  idempotencyKey String       @unique @map("idempotency_key")
+  docNumber      String       @map("doc_number") // nr_doc_miro
+  contractId     String       @map("contract_id") @db.Uuid
+  bulletinRef    String?      @map("bulletin_ref") // id_boletim_ref, pode ser NULL
+  measurementId  String?      @map("measurement_id") @db.Uuid
+  type           MovementType
+  issueDate      DateTime     @map("issue_date") @db.Date
+  quantity       Decimal      @db.Decimal(15, 4) // negativo no ESTORNO
+  unitPrice      Decimal      @map("unit_price") @db.Decimal(18, 4)
+  amount         Decimal      @db.Decimal(15, 2) // negativo no ESTORNO
+
+  contract    Contract         @relation(fields: [contractId], references: [id])
+  measurement Measurement?     @relation(fields: [measurementId], references: [id])
+  exceptions  AuditException[]
+
+  @@index([contractId, issueDate])
+  @@index([docNumber])
+  @@map("invoice_movements")
+  @@schema("core")
+}
+
+// ---------------------------------------------------------------------------
+// Documentos jurídicos e IA
+// ---------------------------------------------------------------------------
+
+model LegalDocument {
+  id                 String   @id @default(uuid()) @db.Uuid
+  sourceAttachmentId BigInt   @unique @map("source_attachment_id") // id_anexo
+  contractId         String   @map("contract_id") @db.Uuid
+  type               String // tp_documento
+  fileName           String   @map("file_name")
+  uploadedAt         DateTime @map("uploaded_at")
+  content            String? // conteudo_extraido_txt
+  contentHash        String?  @map("content_hash") // sha256 do texto: decide se a IA reprocessa
+
+  contract    Contract       @relation(fields: [contractId], references: [id])
+  extractions AiExtraction[]
+
+  @@map("legal_documents")
+  @@schema("core")
+}
+
+enum AiExtractionStatus {
+  SUCCEEDED
+  INVALID // resposta fora do schema ou trecho literal inexistente no documento
+  FAILED
+
+  @@schema("core")
+}
+
+/// Uma chamada de extração. A chave única impede chamar a IA de novo para o
+/// mesmo texto, versão de prompt e modelo.
+model AiExtraction {
+  id            String             @id @default(uuid()) @db.Uuid
+  documentId    String             @map("document_id") @db.Uuid
+  contentHash   String             @map("content_hash")
+  promptVersion String             @map("prompt_version")
+  model         String
+  status        AiExtractionStatus
+  output        Json?
+  error         String?
+  inputTokens   Int?               @map("input_tokens")
+  outputTokens  Int?               @map("output_tokens")
+  latencyMs     Int?               @map("latency_ms")
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  document LegalDocument   @relation(fields: [documentId], references: [id])
+  events   ContractEvent[]
+
+  @@unique([contentHash, promptVersion, model])
+  @@map("ai_extractions")
+  @@schema("core")
+}
+
+// ---------------------------------------------------------------------------
+// Auditoria e decisão humana
+// ---------------------------------------------------------------------------
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+
+  @@schema("core")
+}
+
+enum ExceptionStatus {
+  OPEN
+  CONFIRMED
+  DISMISSED
+
+  @@schema("core")
+}
+
+/// Resultado de uma regra do motor. `calculation` guarda os passos do cálculo:
+/// é a memória de cálculo exibida no cockpit.
+model AuditException {
+  id                String          @id @default(uuid()) @db.Uuid
+  fingerprint       String          @unique // regra + alvo: reauditar não duplica
+  contractId        String          @map("contract_id") @db.Uuid
+  ruleCode          String          @map("rule_code")
+  severity          Severity
+  status            ExceptionStatus @default(OPEN)
+  competenceDate    DateTime?       @map("competence_date") @db.Date
+  expectedAmount    Decimal?        @map("expected_amount") @db.Decimal(15, 2)
+  chargedAmount     Decimal?        @map("charged_amount") @db.Decimal(15, 2)
+  difference        Decimal?        @db.Decimal(15, 2)
+  calculation       Json
+  measurementId     String?         @map("measurement_id") @db.Uuid
+  invoiceMovementId String?         @map("invoice_movement_id") @db.Uuid
+  contractEventId   String?         @map("contract_event_id") @db.Uuid // evento que fundamenta
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  contract        Contract         @relation(fields: [contractId], references: [id])
+  measurement     Measurement?     @relation(fields: [measurementId], references: [id])
+  invoiceMovement InvoiceMovement? @relation(fields: [invoiceMovementId], references: [id])
+  contractEvent   ContractEvent?   @relation(fields: [contractEventId], references: [id])
+  decisions       Decision[]
+
+  @@index([contractId, status])
+  @@map("audit_exceptions")
+  @@schema("core")
+}
+
+enum DecisionOutcome {
+  CONFIRMED // alerta procede: segue para notificação
+  REJECTED // alerta não procede
+
+  @@schema("core")
+}
+
+enum RejectionReason {
+  EVENT_NOT_CONSIDERED // evento contratual não considerado pelo cálculo
+  SOURCE_DATA_ERROR // erro nos dados de origem
+  WITHIN_TOLERANCE // divergência dentro da tolerância aceita
+  DUPLICATE_ALERT // alerta duplicado
+  OTHER
+
+  @@schema("core")
+}
+
+model Decision {
+  id                String           @id @default(uuid()) @db.Uuid
+  exceptionId       String           @map("exception_id") @db.Uuid
+  userId            String           @map("user_id") @db.Uuid
+  outcome           DecisionOutcome
+  rejectionReason   RejectionReason? @map("rejection_reason") // obrigatório quando REJECTED
+  comment           String?
+  notificationDraft String?          @map("notification_draft") // minuta aprovada pelo auditor
+  createdAt         DateTime         @default(now()) @map("created_at")
+
+  exception AuditException @relation(fields: [exceptionId], references: [id])
+  user      User           @relation(fields: [userId], references: [id])
+
+  @@index([exceptionId])
+  @@map("decisions")
+  @@schema("core")
+}
