@@ -48,7 +48,7 @@ Em relação ao Figma: a regional é só exibida, a linha do tempo mostra as ver
 
 ## 10. API
 
-REST com erros em Problem Details (RFC 9457). `GET` com `private, no-cache` e ETag. O Swagger é gerado dos mesmos schemas Zod que tipam os serviços. A decisão é `POST /exceptions/:id/decisions` (a segunda responde `409`); a revisão de evento é `PATCH /contract-events/:id` e reaudita o contrato. Minuta e Q&A usam SSE, com permissão checada antes do primeiro byte e falha da IA virando evento `error`.
+REST com erros em Problem Details (RFC 9457). `GET` com `private, no-cache` e ETag. O Swagger é gerado dos mesmos schemas Zod que tipam os serviços. A decisão é `POST /exceptions/:id/decisions` (a segunda responde `409`); a revisão de evento é `PATCH /contract-events/:id` e reaudita o contrato. Minuta e Q&A usam SSE, com permissão checada antes do primeiro byte e falha da IA virando evento `error`. O `:id` de `/contracts/:id/ask` é o `cd_contrato`, o identificador do contrato na origem.
 
 ## 11. Ferramentas
 
