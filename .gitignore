@@ -8,3 +8,6 @@ coverage/
 .env*
 !.env.example
 .DS_Store
+
+# Prisma Client gerado (pnpm api db:generate)
+apps/api/src/generated/

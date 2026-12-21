@@ -18,6 +18,8 @@
     "lint:web": "pnpm --filter web run lint",
     "lint:api": "pnpm --filter api run lint",
     "test:api": "pnpm --filter api run test",
-    "test:api:e2e": "pnpm --filter api run test:e2e"
+    "test:api:e2e": "pnpm --filter api run test:e2e",
+    "test:web": "pnpm --filter web run test",
+    "test:web:e2e": "pnpm --filter api build && pnpm --filter web run test:e2e"
   }
 }
